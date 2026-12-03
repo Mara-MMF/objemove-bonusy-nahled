@@ -1192,6 +1192,9 @@ function normalizeDivTitle(s){
   // "(včetně jiného neživotního)" and is part of what identifies it.
   return s.replace(/[‐-―−]/g, "-").replace(/\s+/g, " ").trim().toLowerCase();
 }
+// Section titles are matched with all whitespace removed: the divisions workbook has been seen
+// with its spaces stripped out ("Životnípojištění"), and either spelling must find the section.
+function squashTitle(s){ return normalizeDivTitle(s).replace(/ /g, ""); }
 function parseDivisionGrid(grid, targetYear){
   const volumes = {};
   const availableProducers = {};
@@ -1200,11 +1203,11 @@ function parseDivisionGrid(grid, targetYear){
     (availableProducers[segKey] = availableProducers[segKey] || []).push(producer);
   };
   const sectionByTitle = {};
-  DIVISION_SECTIONS.forEach(sec => { sectionByTitle[sec.title] = sec; });
+  DIVISION_SECTIONS.forEach(sec => { sectionByTitle[squashTitle(sec.title)] = sec; });
 
   for (let r = 0; r < grid.length; r++){
     const row = grid[r] || [];
-    const section = sectionByTitle[normalizeDivTitle(row[0])];
+    const section = sectionByTitle[squashTitle(row[0])];
     if (!section) continue;
     // A real title row has nothing else on it. (The summary block at the top of each
     // tab lists "Životní pojištění"/"Neživotní pojištění" too, but as data rows.)
@@ -1222,7 +1225,7 @@ function parseDivisionGrid(grid, targetYear){
       const t = normalizeLabel(cell).toLowerCase();
       const mi = MONTH_NAMES.indexOf(t);
       if (mi >= 0) monthCols[mi] = c;
-      else if (t === "typ investice") typeCol = c;
+      else if (t.replace(/\s/g, "") === "typinvestice") typeCol = c;
     });
     if (monthCols.some(c => c < 0)) continue;
 
