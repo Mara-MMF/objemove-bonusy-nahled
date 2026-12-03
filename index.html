@@ -2504,6 +2504,8 @@ async function loadData(year, fromOverview, target, holdUntil){
 /* ======================= LOGO LIGHT-UP ======================= */
 function wireLogoLightUp(){
   document.querySelectorAll(".logo3d").forEach(el => {
+    if (el.dataset.wired) return; // boot() and init() both call this; never wire a logo twice
+    el.dataset.wired = "1";
     const toggle = () => {
       const lit = el.classList.toggle("lit");
       el.setAttribute("aria-pressed", String(lit));
@@ -2846,6 +2848,7 @@ async function firebaseLoadAndEnter(user){
 }
 
 function boot(){
+  wireLogoLightUp(); // the login screen shows the logo too, before init() has run
   if (window.__FIREBASE_CONFIG__){ bootFirebase(window.__FIREBASE_CONFIG__); return; }
   if (window.__GOOGLE_CLIENT_ID__){ bootGis(window.__GOOGLE_CLIENT_ID__); return; }
   init();
