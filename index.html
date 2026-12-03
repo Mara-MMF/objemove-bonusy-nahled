@@ -112,6 +112,9 @@
       drop-shadow(1px 1px 0 #b02232) drop-shadow(1px 1px 0 #a41f2e) drop-shadow(1px 1px 0 #981c2a)
       drop-shadow(0 0 5px rgba(255,70,90,.95)) drop-shadow(0 0 14px rgba(255,50,75,.85)) drop-shadow(0 0 30px rgba(255,40,70,.7));
   }
+  /* Theme change: the old/new page snapshots are cross-faded by JS (circular reveal), not by the browser. */
+  ::view-transition-old(root), ::view-transition-new(root){animation:none; mix-blend-mode:normal;}
+  html.theme-fade, html.theme-fade *{transition:background-color .7s ease, color .7s ease, border-color .7s ease, box-shadow .7s ease !important;}
   @keyframes logo-flicker{0%{opacity:.35} 12%{opacity:1} 22%{opacity:.5} 34%{opacity:1} 46%{opacity:.7} 60%,100%{opacity:1}}
   @media (prefers-reduced-motion:reduce){ .logo3d.lit{animation:none;} }
   .logo3d img{
@@ -2502,14 +2505,59 @@ async function loadData(year, fromOverview, target, holdUntil){
 }
 
 /* ======================= LOGO LIGHT-UP ======================= */
+// Theme switch with a circular reveal growing out of `origin` (View Transitions API); browsers
+// without it get a soft cross-fade, and reduced-motion users get an instant switch.
+function setThemeAnimated(dark, origin, also){
+  const root = document.documentElement;
+  const change = () => {
+    root.classList.toggle("dark", dark);
+    try{ localStorage.setItem(STORAGE_THEME, dark ? "dark" : "light"); }catch(e){}
+    if (also) also();
+    if (state.screen !== "splash") renderTopbar();
+  };
+  const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (reduced){ change(); return; }
+  if (!document.startViewTransition){
+    root.classList.add("theme-fade"); change();
+    setTimeout(() => root.classList.remove("theme-fade"), 800);
+    return;
+  }
+  const box = origin.getBoundingClientRect();
+  const x = box.left + box.width / 2, y = box.top + box.height / 2;
+  const radius = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+  const transition = document.startViewTransition(change);
+  transition.ready.then(() => {
+    root.animate(
+      { clipPath: ["circle(0px at " + x + "px " + y + "px)", "circle(" + radius + "px at " + x + "px " + y + "px)"] },
+      { duration: 1100, easing: "cubic-bezier(.65,0,.35,1)", pseudoElement: "::view-transition-new(root)" }
+    );
+  }).catch(() => {});
+}
+
+// Clicking the logo lights it up and, at the same moment, switches the app to dark mode with a
+// circular reveal from the logo; clicking again switches the light off and restores the theme
+// that was active before.
+let logoLit = false;
+let themeBeforeLogo = null;
 function wireLogoLightUp(){
+  const syncLogos = () => {
+    document.querySelectorAll(".logo3d").forEach(el => {
+      el.classList.toggle("lit", logoLit);
+      el.setAttribute("aria-pressed", String(logoLit));
+      el.title = logoLit ? "Zhasnout logo" : "Rozsvítit logo";
+    });
+  };
   document.querySelectorAll(".logo3d").forEach(el => {
     if (el.dataset.wired) return; // boot() and init() both call this; never wire a logo twice
     el.dataset.wired = "1";
     const toggle = () => {
-      const lit = el.classList.toggle("lit");
-      el.setAttribute("aria-pressed", String(lit));
-      el.title = lit ? "Zhasnout logo" : "Rozsvítit logo";
+      logoLit = !logoLit;
+      const wasDark = document.documentElement.classList.contains("dark");
+      let targetDark;
+      if (logoLit){ themeBeforeLogo = wasDark; targetDark = true; }
+      else { targetDark = themeBeforeLogo === null ? wasDark : themeBeforeLogo; themeBeforeLogo = null; }
+      if (targetDark === wasDark){ syncLogos(); return; }
+      setThemeAnimated(targetDark, el, syncLogos);
     };
     el.addEventListener("click", toggle);
     el.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " "){ e.preventDefault(); toggle(); } });
