@@ -419,7 +419,7 @@
   .prod-donut-row .chart-legend{flex:1 1 260px; margin-top:0;}
 
   .prod-table-wrap{overflow-x:auto; margin-top:8px;}
-  table.prod-table{width:100%; border-collapse:collapse; min-width:920px;}
+  table.prod-table{width:100%; border-collapse:collapse; min-width:1180px;}
   table.prod-table th, table.prod-table td{
     padding:8px 10px; font-size:12px; text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums;
   }
@@ -437,6 +437,12 @@
   table.prod-table tfoot tr.prod-grand-row{background:var(--s3-surface-muted); border-top:2px solid var(--s3-border-default);}
   table.prod-table tfoot td{font-weight:700; color:var(--s3-text-primary); padding-top:11px; padding-bottom:11px;}
   table.prod-table tfoot td:first-child{background:var(--s3-surface-muted);}
+  table.prod-table .yoy-first{border-left:2px solid var(--s3-border-default);}
+  table.prod-table td.yoy{font-weight:600;}
+  .yoy-up{color:#16794a;} .yoy-down{color:var(--s3-text-danger);}
+  html.dark .yoy-up{color:#6fd49a;}
+  table.prod-table tfoot td.yoy-up{color:#16794a;} table.prod-table tfoot td.yoy-down{color:var(--s3-text-danger);}
+  html.dark table.prod-table tfoot td.yoy-up{color:#6fd49a;}
   table.prod-table td.prod-total, table.prod-table th.prod-total{font-weight:700; color:var(--s3-text-primary);}
 
   /* Compact "just informational" card — smaller type/padding than the main table */
@@ -1042,6 +1048,9 @@ const state = {
   chartScope: "producer", // overview chart breakdown: "producer" or a segment key
   overviewTableMode: "detailed", // bonus table: "detailed" (per segment) or "aggregate" (per producer)
   bonuses: [],
+  prevYear: null,         // previous year loaded alongside the selected one, for the year-over-year columns
+  prevVolumes: {}, prevVolumesKs: {}, // same shape as volumes / volumesKs, for prevYear
+  comparedMonths: 0,      // complete months (1..12) compared year over year
   volumes: {},            // "<segmentKey>|<producerLabel>" -> { year, months:[12] } (Kč, "souhrn (objem)")
   volumesKs: {},          // same shape, contract counts from "souhrn (ks smluv)"
   availableProducers: {}, // segmentKey -> [labels]
@@ -1094,7 +1103,7 @@ function gridForSheet(wb, sheetName){
   const ws = wb.Sheets[sheetName];
   return XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: null });
 }
-async function fetchAndParseSheet(targetYear){
+async function fetchAndParseSheet(targetYear, prevYear){
   // In the Firebase-gated public build, the raw sheet grids are mirrored into
   // Firestore by a scheduled GitHub Action (server-side, so the source Google Sheet
   // never needs to be reachable from an unauthenticated browser) and loaded into
@@ -1104,9 +1113,11 @@ async function fetchAndParseSheet(targetYear){
     const g = window.__FIRESTORE_GRIDS__;
     const objem = g.objem ? parseGrid(g.objem, targetYear) : { volumes: {}, availableProducers: {} };
     const ks = g.ks ? parseGrid(g.ks, targetYear) : { volumes: {}, availableProducers: {} };
+    const prev = prevYear ? safeParsePair(g.objem, g.ks, prevYear, parseGrid) : null;
     return {
       volumes: objem.volumes, availableProducers: objem.availableProducers,
       volumesKs: ks.volumes, availableProducersKs: ks.availableProducers,
+      prevVolumes: prev ? prev.volumes : {}, prevVolumesKs: prev ? prev.volumesKs : {},
     };
   }
   const resp = await fetch(XLSX_EXPORT_URL, { cache: "no-store" });
@@ -1124,10 +1135,27 @@ async function fetchAndParseSheet(targetYear){
   const ksSheetName = findSheetName(wb, SHEET_TAB_NAME_KS);
   const ks = ksSheetName ? parseGrid(gridForSheet(wb, ksSheetName), targetYear) : { volumes: {}, availableProducers: {} };
 
+  const prev = prevYear
+    ? safeParsePair(gridForSheet(wb, sheetName), ksSheetName ? gridForSheet(wb, ksSheetName) : null, prevYear, parseGrid)
+    : null;
   return {
     volumes: objem.volumes, availableProducers: objem.availableProducers,
     volumesKs: ks.volumes, availableProducersKs: ks.availableProducers,
+    prevVolumes: prev ? prev.volumes : {}, prevVolumesKs: prev ? prev.volumesKs : {},
   };
+}
+
+// Previous-year data only feeds the optional year-over-year columns: if it can't be parsed
+// (no such year columns / tab) the comparison is simply left out, never the whole load.
+function safeParsePair(objemGrid, ksGrid, year, parser){
+  try{
+    const o = objemGrid ? parser(objemGrid, year) : { volumes: {} };
+    const k = ksGrid ? parser(ksGrid, year) : { volumes: {} };
+    return { volumes: o.volumes, volumesKs: k.volumes };
+  }catch(err){
+    console.warn("Data za rok " + year + " pro meziroční srovnání se nepodařilo zpracovat:", err);
+    return null;
+  }
 }
 
 function parseGrid(grid, targetYear){
@@ -1276,14 +1304,16 @@ function parseDivisionGrid(grid, targetYear){
 // Never throws: the pojištění/investice/penze data is an add-on to the core bonus data,
 // so a failure here must not block loading bonuses — it just leaves those divisions
 // empty and puts the reason in `error` for the production screen to show.
-async function fetchDivisionData(targetYear){
-  const empty = { volumes: {}, availableProducers: {}, volumesKs: {}, availableProducersKs: {} };
+async function fetchDivisionData(targetYear, prevYear){
+  const empty = { volumes: {}, availableProducers: {}, volumesKs: {}, availableProducersKs: {}, prevVolumes: {}, prevVolumesKs: {} };
   try{
-    let objemGrid = null, ksGrid = null;
+    let objemGrid = null, ksGrid = null, prevObjemGrid = null, prevKsGrid = null;
     if (window.__FIRESTORE_GRIDS__){
       const d = (window.__FIRESTORE_GRIDS__.divisions || {})[String(targetYear)] || {};
       objemGrid = d.objem || null;
       ksGrid = d.ks || null;
+      const dp = prevYear ? ((window.__FIRESTORE_GRIDS__.divisions || {})[String(prevYear)] || {}) : {};
+      prevObjemGrid = dp.objem || null; prevKsGrid = dp.ks || null;
       if (!objemGrid) throw new Error("Data divizí pojištění, investic a penzí za rok " + targetYear + " zatím nejsou v databázi (synchronizace běží automaticky cca každých 30 minut).");
     } else {
       const resp = await fetch(DIVISIONS_EXPORT_URL, { cache: "no-store" });
@@ -1294,11 +1324,18 @@ async function fetchDivisionData(targetYear){
       objemGrid = gridForSheet(wb, objemName);
       const ksName = findSheetName(wb, "Počet smluv " + targetYear);
       ksGrid = ksName ? gridForSheet(wb, ksName) : null;
+      if (prevYear){
+        const pn = findSheetName(wb, "Produkce " + prevYear), pk = findSheetName(wb, "Počet smluv " + prevYear);
+        prevObjemGrid = pn ? gridForSheet(wb, pn) : null;
+        prevKsGrid = pk ? gridForSheet(wb, pk) : null;
+      }
     }
     const o = parseDivisionGrid(objemGrid, targetYear);
     const k = ksGrid ? parseDivisionGrid(ksGrid, targetYear) : { volumes: {}, availableProducers: {} };
+    const prev = prevYear && prevObjemGrid ? safeParsePair(prevObjemGrid, prevKsGrid, prevYear, parseDivisionGrid) : null;
     return { volumes: o.volumes, availableProducers: o.availableProducers,
-             volumesKs: k.volumes, availableProducersKs: k.availableProducers, error: null };
+             volumesKs: k.volumes, availableProducersKs: k.availableProducers,
+             prevVolumes: prev ? prev.volumes : {}, prevVolumesKs: prev ? prev.volumesKs : {}, error: null };
   }catch(err){
     console.warn("Data divizí se nepodařilo načíst:", err);
     return Object.assign(empty, { error: err.message || String(err) });
@@ -1897,6 +1934,42 @@ function formatAvgCount(n){
   if (n > 0 && n < 1) return n.toLocaleString("cs-CZ", { maximumFractionDigits: 1, minimumFractionDigits: 1 });
   return formatCount(n);
 }
+// Complete months to compare year over year: the last month (1..12) in which anything was
+// reported anywhere in the selected year — 11 while November is the newest filled-in month,
+// 12 once the year is complete. The same N applies to every segment, so tables stay comparable.
+function lastReportedMonth(){
+  let last = 0;
+  [state.volumes, state.volumesKs].forEach(src => Object.keys(src).forEach(k => {
+    const months = src[k].months || [];
+    for (let i = months.length - 1; i >= last; i--){ if (months[i] > 0){ last = i + 1; break; } }
+  }));
+  return last;
+}
+
+// Sum of the first n months per producer for one segment out of a volumes object.
+function ytdByProducer(source, segment, n){
+  const prefix = segment + "|", out = {};
+  Object.keys(source || {}).forEach(k => {
+    if (!k.startsWith(prefix)) return;
+    out[k.slice(prefix.length)] = (source[k].months || []).slice(0, n).reduce((a, v) => a + (v || 0), 0);
+  });
+  return out;
+}
+
+function formatSigned(n, metric){
+  if (n === 0) return formatByMetric(0, metric);
+  return (n > 0 ? "+" : "−") + formatByMetric(Math.abs(n), metric);
+}
+function yoyClass(delta){ return delta > 0 ? "yoy-up" : delta < 0 ? "yoy-down" : ""; }
+function yoyPercentCell(cur, prev){
+  if (prev > 0){
+    const pct = (cur - prev) / prev * 100;
+    const txt = (pct > 0 ? "+" : pct < 0 ? "−" : "") + Math.abs(pct).toFixed(1).replace(".", ",") + " %";
+    return '<td class="yoy ' + yoyClass(cur - prev) + '">' + txt + '</td>';
+  }
+  return '<td class="yoy ' + (cur > 0 ? "yoy-up" : "") + '">' + (cur > 0 ? "nově" : "—") + '</td>';
+}
+
 function formatByMetric(n, metric){
   return metric === "ks" ? formatCount(n) + " ks" : formatKc(n);
 }
@@ -2006,27 +2079,61 @@ function renderDonutChart(rows, colorMap, metric, pinned){
   return '<div class="prod-donut-row">' + donutSvg + legendHtml + '</div>';
 }
 
-function renderProductionTable(rows, metric){
+function renderProductionTable(rows, metric, segment){
   const grand = rows.reduce((s,r) => s + r.total, 0);
   const headCells = MONTH_NAMES_SHORT.map(m => '<th>' + m + '</th>').join("");
+
+  // Year-over-year block: the first N complete months of this year against the same N months of
+  // the previous year (left out when no previous-year data is loaded).
+  const n = state.comparedMonths;
+  const prevSource = metric === "ks" ? state.prevVolumesKs : state.prevVolumes;
+  const hasYoy = !!(state.prevYear && n > 0 && segment && Object.keys(prevSource || {}).some(k => k.startsWith(segment + "|")));
+  const prevYtd = hasYoy ? ytdByProducer(prevSource, segment, n) : {};
+  const periodLabel = y => "1–" + n + "/" + y;
+  const curYtd = r => r.months.slice(0, n).reduce((a, v) => a + v, 0);
+
   const bodyRows = rows.map(r => {
     const cells = r.months.map(v => '<td>' + (v ? formatByMetric(v, metric) : "—") + '</td>').join("");
     const pct = grand > 0 ? (r.total / grand * 100) : 0;
+    let yoy = "";
+    if (hasYoy){
+      const cur = curYtd(r), prev = prevYtd[r.producer] || 0;
+      yoy = '<td class="yoy-first">' + (prev ? formatByMetric(prev, metric) : "—") + '</td>' +
+        '<td class="yoy ' + yoyClass(cur - prev) + '">' + formatSigned(cur - prev, metric) + '</td>' + yoyPercentCell(cur, prev);
+    }
     return '<tr><td>' + escapeHtml(r.producer) + '</td>' + cells +
       '<td class="prod-total">' + formatByMetric(r.total, metric) + '</td>' +
-      '<td class="prod-total">' + pct.toFixed(1).replace(".", ",") + ' %</td></tr>';
+      '<td class="prod-total">' + pct.toFixed(1).replace(".", ",") + ' %</td>' + yoy + '</tr>';
   }).join("");
+
   // Totals row: per-month sum over all producers (— where nobody reported), then the grand total.
   const monthTotals = MONTH_NAMES_SHORT.map((_, i) => rows.reduce((s,r) => s + (r.months[i] || 0), 0));
   const footCells = monthTotals.map(v => '<td>' + (v ? formatByMetric(v, metric) : "—") + '</td>').join("");
+  let footYoy = "", yoyNote = "";
+  if (hasYoy){
+    const cur = rows.reduce((s, r) => s + curYtd(r), 0);
+    const prevAll = Object.values(prevYtd).reduce((a, v) => a + v, 0); // includes producers with no production this year
+    footYoy = '<td class="yoy-first">' + formatByMetric(prevAll, metric) + '</td>' +
+      '<td class="yoy ' + yoyClass(cur - prevAll) + '">' + formatSigned(cur - prevAll, metric) + '</td>' + yoyPercentCell(cur, prevAll);
+    const shownPrev = rows.reduce((s, r) => s + (prevYtd[r.producer] || 0), 0);
+    if (Math.round(prevAll) !== Math.round(shownPrev)){
+      yoyNote = '<div class="prod-note" style="margin:12px 0 0;">Součet za ' + periodLabel(state.prevYear) + ' zahrnuje i producenty, kteří letos zatím nic nevyprodukovali.</div>';
+    }
+  }
   const footRow = '<tr class="prod-grand-row"><td>Celkem za všechny producenty</td>' + footCells +
     '<td class="prod-total">' + formatByMetric(grand, metric) + '</td>' +
-    '<td class="prod-total">' + (grand > 0 ? "100,0 %" : "—") + '</td></tr>';
-  return '<div class="prod-table-wrap"><table class="prod-table">' +
-    '<thead><tr><th>Producent</th>' + headCells + '<th class="prod-total">Celkem</th><th class="prod-total">Podíl</th></tr></thead>' +
+    '<td class="prod-total">' + (grand > 0 ? "100,0 %" : "—") + '</td>' + footYoy + '</tr>';
+  const yoyHead = hasYoy
+    ? '<th class="yoy-first" title="Stejné období minulého roku">' + periodLabel(state.prevYear) + '</th><th>Změna</th><th>Změna %</th>'
+    : '';
+  const caption = hasYoy
+    ? '<div class="prod-note" style="margin:4px 0 0;">Meziroční srovnání: ' + periodLabel(state.selectedYear) + ' proti ' + periodLabel(state.prevYear) + ' (celé proběhlé měsíce).</div>'
+    : '';
+  return caption + '<div class="prod-table-wrap"><table class="prod-table">' +
+    '<thead><tr><th>Producent</th>' + headCells + '<th class="prod-total">Celkem</th><th class="prod-total">Podíl</th>' + yoyHead + '</tr></thead>' +
     '<tbody>' + bodyRows + '</tbody>' +
     '<tfoot>' + footRow + '</tfoot>' +
-  '</table></div>';
+  '</table></div>' + yoyNote;
 }
 
 // Per-producer averages for a segment, combining both metrics regardless of
@@ -2176,7 +2283,7 @@ function renderProduction(){
     '</div>' +
     '<div class="chart-card">' +
       '<h3 class="panel-title">' + escapeHtml(segment) + '</h3>' +
-      renderProductionTable(rows, metric) +
+      renderProductionTable(rows, metric, segment) +
     '</div>' +
   '</div>';
 }
@@ -2472,12 +2579,17 @@ async function loadData(year, fromOverview, target, holdUntil){
     statusEl.innerHTML = '<span class="spinner"></span> Načítám data za rok ' + targetYear + '…';
   }
   try{
-    const [loans, divs] = await Promise.all([fetchAndParseSheet(targetYear), fetchDivisionData(targetYear)]);
+    const prevYear = AVAILABLE_YEARS.includes(targetYear - 1) ? targetYear - 1 : null;
+    const [loans, divs] = await Promise.all([fetchAndParseSheet(targetYear, prevYear), fetchDivisionData(targetYear, prevYear)]);
     state.volumes = Object.assign({}, loans.volumes, divs.volumes);
     state.availableProducers = Object.assign({}, loans.availableProducers, divs.availableProducers);
     state.volumesKs = Object.assign({}, loans.volumesKs, divs.volumesKs);
     state.availableProducersKs = Object.assign({}, loans.availableProducersKs, divs.availableProducersKs);
     state.divisionsError = divs.error;
+    state.prevYear = prevYear;
+    state.prevVolumes = Object.assign({}, loans.prevVolumes, divs.prevVolumes);
+    state.prevVolumesKs = Object.assign({}, loans.prevVolumesKs, divs.prevVolumesKs);
+    state.comparedMonths = lastReportedMonth();
     state.selectedYear = targetYear;
     state.fetchedAt = Date.now();
     saveCacheToStorage();
